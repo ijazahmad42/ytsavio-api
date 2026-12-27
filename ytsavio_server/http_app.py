@@ -109,14 +109,14 @@ class App:
 
         if method == "OPTIONS":
             headers = self._cors_headers(origin) + [
-                ("Access-Control-Allow-Methods", "GET, OPTIONS"),
+                ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
                 ("Access-Control-Allow-Headers", "Content-Type"),
                 ("Access-Control-Max-Age", "86400"),
                 ("Content-Length", "0"),
             ]
             start_response("204 No Content", headers)
             return [b""]
-        if method not in ("GET", "HEAD"):
+        if method not in ("GET", "HEAD", "POST"):
             return self._error(start_response, "method_not_allowed", origin)
         # Browser calls must come from the site; direct/no-Origin calls
         # (health checks, curl) are allowed but still rate-limited.
@@ -131,6 +131,8 @@ class App:
             }, origin)
         if path == "/api/info":
             return self._info(start_response, query, origin, ip, environ)
+        if path == "/api/merge" and method == "POST":
+            return self._merge(start_response, origin, ip, environ)
         if path == "/api/download":
             return self._download(start_response, query, origin, ip, method)
         return self._error(start_response, "unknown_route", origin)
@@ -161,6 +163,49 @@ class App:
         if not normalized:
             return self._error(start_response, "upstream_failed", origin)
         return self._json(start_response, 200, normalized, origin)
+
+    def _merge(self, start_response, origin, ip, environ):
+        from urllib.parse import urlparse
+        if not self.download_limiter.allow(ip):
+            return self._error(start_response, "rate_limited", origin)
+        try:
+            length = int(environ.get("CONTENT_LENGTH") or 0)
+            body = json.loads(environ["wsgi.input"].read(length) or b"{}")
+        except Exception:
+            return self._error(start_response, "invalid_url", origin)
+        kind = (body.get("kind") or "mp4").lower()
+        if kind not in ("mp4", "mp3"):
+            return self._error(start_response, "invalid_url", origin)
+        urls = [body.get("videoUrl"), body.get("audioUrl")]
+        for u in urls:
+            if kind == "mp3" and u is urls[0]:
+                continue
+            host = urlparse(u or "").hostname or ""
+            if not (host == "googlevideo.com"
+                    or host.endswith(".googlevideo.com")):
+                return self._error(start_response, "invalid_url", origin)
+        if not self.slots.acquire(blocking=False):
+            return self._error(start_response, "rate_limited", origin)
+        try:
+            path, workdir = extractor_mod.merge_streams(
+                urls[0], urls[1], kind=kind,
+                tmp_root=self.config.tmp_root,
+                max_bytes=self.config.max_bytes)
+        except Exception:
+            self.slots.release()
+            return self._error(start_response, "upstream_failed", origin)
+        size = os.path.getsize(path)
+        filename = core.sanitize_filename(body.get("filename") or "ytsavio")
+        ext = "mp3" if kind == "mp3" else "mp4"
+        headers = [
+            ("Content-Type", CONTENT_TYPES[ext]),
+            ("Content-Length", str(size)),
+            ("Content-Disposition",
+             "attachment; filename=\"%s.%s\"" % (filename, ext)),
+            ("Cache-Control", "no-store"),
+        ] + self._cors_headers(origin)
+        start_response("200 OK", headers)
+        return _FileStream(path, workdir, self.slots)
 
     def _download(self, start_response, query, origin, ip, method):
         validated = core.validate_youtube_url(query.get("url"))

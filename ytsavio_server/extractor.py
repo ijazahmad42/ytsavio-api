@@ -153,3 +153,51 @@ def download(url, kind="mp4", height=None, tmp_root=None,
     except Exception as e:
         shutil.rmtree(workdir, ignore_errors=True)
         raise ExtractorError(str(e))
+
+
+def merge_streams(video_url, audio_url, kind="mp4", tmp_root=None,
+                  max_bytes=None):
+    """Download googlevideo streams and merge/convert with ffmpeg.
+
+    Returns (file_path, cleanup_dir). Host validation is done by caller.
+    """
+    import subprocess
+    import urllib.request
+    workdir = tempfile.mkdtemp(prefix="ytsavio-merge-", dir=tmp_root)
+    try:
+        def fetch(url, name):
+            path = os.path.join(workdir, name)
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0"})
+            total = 0
+            with urllib.request.urlopen(req, timeout=120) as r, \
+                    open(path, "wb") as f:
+                while True:
+                    chunk = r.read(1024 * 256)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if max_bytes and total > max_bytes:
+                        raise ExtractorError("File too large")
+                    f.write(chunk)
+            return path
+        out = os.path.join(workdir, "out." + ("mp3" if kind == "mp3" else "mp4"))
+        if kind == "mp3":
+            src = fetch(audio_url, "audio.in")
+            cmd = ["ffmpeg", "-y", "-i", src, "-vn", "-codec:a",
+                   "libmp3lame", "-q:a", "2", out]
+        else:
+            v = fetch(video_url, "video.in")
+            a = fetch(audio_url, "audio.in")
+            cmd = ["ffmpeg", "-y", "-i", v, "-i", a, "-c", "copy",
+                   "-movflags", "+faststart", out]
+        proc = subprocess.run(cmd, capture_output=True, timeout=900)
+        if proc.returncode != 0 or not os.path.isfile(out) \
+                or os.path.getsize(out) == 0:
+            raise ExtractorError("ffmpeg merge failed")
+        return out, workdir
+    except Exception as e:
+        shutil.rmtree(workdir, ignore_errors=True)
+        if isinstance(e, ExtractorError):
+            raise
+        raise ExtractorError(str(e))
