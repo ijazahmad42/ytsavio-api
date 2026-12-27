@@ -168,7 +168,8 @@ def merge_streams(video_url, audio_url, kind="mp4", tmp_root=None,
         def fetch(url, name):
             path = os.path.join(workdir, name)
             req = urllib.request.Request(
-                url, headers={"User-Agent": "Mozilla/5.0"})
+                url, headers={"User-Agent": "Mozilla/5.0",
+                         "Origin": "https://ytsavio.blogspot.com"})
             total = 0
             with urllib.request.urlopen(req, timeout=120) as r, \
                     open(path, "wb") as f:
