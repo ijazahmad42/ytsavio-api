@@ -192,11 +192,15 @@ class App:
                 urls[0], urls[1], kind=kind,
                 tmp_root=self.config.tmp_root,
                 max_bytes=self.config.max_bytes)
-        except Exception:
+        except Exception as e:
             self.slots.release()
-            return self._error(start_response, "upstream_failed", origin)
+            return self._json(start_response, 502, {
+                "ok": False,
+                "error": {"code": "upstream_failed",
+                          "message": str(e)[:300]}}, origin)
         size = os.path.getsize(path)
         filename = core.sanitize_filename(body.get("filename") or "ytsavio")
+        filename = filename.encode("ascii", "ignore").decode().strip() or "ytsavio-download"
         ext = "mp3" if kind == "mp3" else "mp4"
         headers = [
             ("Content-Type", CONTENT_TYPES[ext]),
