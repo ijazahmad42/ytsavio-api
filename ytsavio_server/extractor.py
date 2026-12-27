@@ -188,8 +188,11 @@ def merge_streams(video_url, audio_url, kind="mp4", tmp_root=None,
             cmd = ["ffmpeg", "-y", "-i", src, "-vn", "-codec:a",
                    "libmp3lame", "-q:a", "2", out]
         else:
-            v = fetch(video_url, "video.in")
-            a = fetch(audio_url, "audio.in")
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fv = pool.submit(fetch, video_url, "video.in")
+                fa = pool.submit(fetch, audio_url, "audio.in")
+                v, a = fv.result(), fa.result()
             cmd = ["ffmpeg", "-y", "-i", v, "-i", a, "-c", "copy",
                    "-movflags", "+faststart", out]
         proc = subprocess.run(cmd, capture_output=True, timeout=900)
