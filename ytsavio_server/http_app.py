@@ -15,6 +15,7 @@ from . import core, extractor as extractor_mod
 
 ALLOWED_ORIGINS = {"https://ytsavio.blogspot.com"}
 LOCALHOST_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+SITE_RE = re.compile(r"^https?://(www\.)?ytsavio\.blogspot\.[a-z.]+$")
 
 CONTENT_TYPES = {
     "mp4": "video/mp4", "webm": "video/webm",
@@ -49,6 +50,7 @@ class App:
     @staticmethod
     def _origin_ok(origin):
         return bool(origin) and (origin in ALLOWED_ORIGINS
+                                 or bool(SITE_RE.match(origin))
                                  or bool(LOCALHOST_RE.match(origin)))
 
     def _cors_headers(self, origin):
