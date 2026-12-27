@@ -53,14 +53,35 @@ def ffmpeg_available():
     return shutil.which("ffmpeg") is not None
 
 
+CLIENTS = [None, ["android_vr"], ["ios"], ["web_embedded"], ["mweb"], ["tv"]]
+
+
+def _client_opts(client):
+    if not client:
+        return {}
+    return {"extractor_args": {"youtube": {"player_client": client}}}
+
+
 def extract_info(url):
-    """Return the raw yt-dlp info dict for one public video."""
+    """Return the raw yt-dlp info dict for one public video.
+
+    YouTube bot-checks datacenter IPs intermittently per client, so try
+    several player clients before giving up.
+    """
     yt_dlp = _import_ydl()
-    try:
-        with yt_dlp.YoutubeDL(_ydl_opts({"skip_download": True})) as ydl:
-            return ydl.extract_info(url, download=False)
-    except Exception as e:
-        raise ExtractorError(str(e))
+    last = None
+    for client in CLIENTS:
+        try:
+            opts = _ydl_opts({"skip_download": True})
+            opts.update(_client_opts(client))
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if info and (info.get("formats") or info.get("url")):
+                return info
+            last = ExtractorError("No formats returned")
+        except Exception as e:
+            last = e
+    raise ExtractorError(str(last))
 
 
 def format_selector(kind, height):
@@ -104,8 +125,21 @@ def download(url, kind="mp4", height=None, tmp_root=None,
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "m4a",
             }]
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+        info = None
+        last = None
+        for client in CLIENTS:
+            try:
+                o = dict(opts); o.update(_client_opts(client))
+                with yt_dlp.YoutubeDL(o) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                break
+            except Exception as e:
+                last = e
+                for f in os.listdir(workdir):
+                    try: os.remove(os.path.join(workdir, f))
+                    except OSError: pass
+        if info is None:
+            raise ExtractorError(str(last))
         files = [os.path.join(workdir, f) for f in os.listdir(workdir)
                  if os.path.isfile(os.path.join(workdir, f))
                  and not f.endswith((".part", ".ytdl"))]
