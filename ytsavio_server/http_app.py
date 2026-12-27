@@ -182,7 +182,8 @@ class App:
                 continue
             host = urlparse(u or "").hostname or ""
             if not (host == "googlevideo.com"
-                    or host.endswith(".googlevideo.com")):
+                    or host.endswith(".googlevideo.com")
+                    or host == "ytsavio-api.pocketclipper.workers.dev"):
                 return self._error(start_response, "invalid_url", origin)
         if not self.slots.acquire(blocking=False):
             return self._error(start_response, "rate_limited", origin)
