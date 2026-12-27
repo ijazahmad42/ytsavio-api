@@ -1,0 +1,121 @@
+"""yt-dlp wrapper: info extraction + server-side merge / MP3 conversion.
+
+Uses the yt-dlp library API only (original code, no MeTube/YTSave code).
+No YouTube login/cookies are used: public videos only, which matches
+the site's own/permission-only wording. Private, age-restricted and
+members-only videos therefore fail with the mapped error codes.
+"""
+import os
+import shutil
+import tempfile
+
+
+class ExtractorError(Exception):
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+def _ydl_opts(extra=None):
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "concurrent_fragment_downloads": 4,
+        # Never read a user's browser cookies / login session.
+        "cookiesfrombrowser": None,
+    }
+    if extra:
+        opts.update(extra)
+    return opts
+
+
+def _import_ydl():
+    try:
+        import yt_dlp
+    except ImportError as e:  # pragma: no cover - deploy-time guard
+        raise ExtractorError("yt-dlp is not installed: %s" % e)
+    return yt_dlp
+
+
+def yt_dlp_version():
+    try:
+        import yt_dlp
+        return yt_dlp.version.__version__
+    except Exception:
+        return None
+
+
+def ffmpeg_available():
+    return shutil.which("ffmpeg") is not None
+
+
+def extract_info(url):
+    """Return the raw yt-dlp info dict for one public video."""
+    yt_dlp = _import_ydl()
+    try:
+        with yt_dlp.YoutubeDL(_ydl_opts({"skip_download": True})) as ydl:
+            return ydl.extract_info(url, download=False)
+    except Exception as e:
+        raise ExtractorError(str(e))
+
+
+def format_selector(kind, height):
+    """yt-dlp format selector for a merged MP4 / M4A / MP3-source."""
+    if kind in ("mp3", "m4a"):
+        return "ba[ext=m4a]/ba/b"
+    h = int(height) if height else None
+    if h:
+        return ("bv*[height<=%d][ext=mp4]+ba[ext=m4a]/"
+                "bv*[height<=%d]+ba/b[height<=%d]/b" % (h, h, h))
+    return "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b"
+
+
+def download(url, kind="mp4", height=None, tmp_root=None,
+             max_bytes=None):
+    """Download + merge/convert into a fresh temp dir.
+
+    Returns (file_path, title, cleanup_dir). Caller must delete
+    cleanup_dir after streaming. Raises ExtractorError on failure;
+    the temp dir is removed before raising.
+    """
+    yt_dlp = _import_ydl()
+    workdir = tempfile.mkdtemp(prefix="ytsavio-", dir=tmp_root)
+    try:
+        opts = _ydl_opts({
+            "format": format_selector(kind, height),
+            "outtmpl": os.path.join(workdir, "%(id)s.%(ext)s"),
+            "merge_output_format": "mp4" if kind == "mp4" else None,
+            "restrictfilenames": True,
+        })
+        if max_bytes:
+            opts["max_filesize"] = int(max_bytes)
+        if kind == "mp3":
+            opts["postprocessors"] = [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }]
+        elif kind == "m4a":
+            opts["postprocessors"] = [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "m4a",
+            }]
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        files = [os.path.join(workdir, f) for f in os.listdir(workdir)
+                 if os.path.isfile(os.path.join(workdir, f))
+                 and not f.endswith((".part", ".ytdl"))]
+        if not files:
+            raise ExtractorError("Download produced no file.")
+        files.sort(key=lambda p: os.path.getsize(p), reverse=True)
+        return files[0], (info or {}).get("title"), workdir
+    except ExtractorError:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise ExtractorError(str(e))
