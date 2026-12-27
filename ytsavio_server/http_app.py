@@ -258,23 +258,39 @@ class App:
         filename = core.sanitize_filename(query.get("name") or "ytsavio")
         filename = filename.encode("ascii", "ignore").decode().strip() or "ytsavio-download"
         ext = "mp3" if kind == "mp3" else "mp4"
+        try:
+            est = int(query.get("size") or 0)
+        except ValueError:
+            est = 0
+        declared = int(est * (1.7 if kind == "mp3" else 1.03)) + 65536 if est > 0 else 0
         headers = [
             ("Content-Type", CONTENT_TYPES[ext]),
             ("Content-Disposition",
              "attachment; filename=\"%s.%s\"" % (filename, ext)),
             ("Cache-Control", "no-store"),
             ("X-Accel-Buffering", "no"),
-        ] + self._cors_headers(origin)
+        ]
+        if declared:
+            headers.append(("Content-Length", str(declared)))
+        headers += self._cors_headers(origin)
         start_response("200 OK", headers)
         slots = self.slots
 
         def gen():
+            sent = 0
             try:
                 while True:
                     chunk = proc.stdout.read(1024 * 64)
                     if not chunk:
                         break
+                    if declared and sent + len(chunk) > declared:
+                        chunk = chunk[:declared - sent]
+                    sent += len(chunk)
                     yield chunk
+                    if declared and sent >= declared:
+                        break
+                if declared and sent < declared:
+                    yield b"\x00" * (declared - sent)
             finally:
                 try:
                     proc.kill()
