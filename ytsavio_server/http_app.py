@@ -135,6 +135,8 @@ class App:
             return self._info(start_response, query, origin, ip, environ)
         if path == "/api/merge" and method == "POST":
             return self._merge(start_response, origin, ip, environ)
+        if path == "/api/merge-stream":
+            return self._merge_stream(start_response, query, origin, ip)
         if path == "/api/download":
             return self._download(start_response, query, origin, ip, method)
         return self._error(start_response, "unknown_route", origin)
@@ -213,6 +215,73 @@ class App:
         ] + self._cors_headers(origin)
         start_response("200 OK", headers)
         return _FileStream(path, workdir, self.slots)
+
+    def _merge_stream(self, start_response, query, origin, ip):
+        """Stream merged file immediately: browser download starts at once."""
+        from urllib.parse import urlparse
+        import subprocess
+        if not self.download_limiter.allow(ip):
+            return self._error(start_response, "rate_limited", origin)
+        kind = (query.get("kind") or "mp4").lower()
+        if kind not in ("mp4", "mp3"):
+            return self._error(start_response, "invalid_url", origin)
+        urls = [query.get("v"), query.get("a")]
+        for u in urls:
+            if kind == "mp3" and u is urls[0]:
+                continue
+            host = urlparse(u or "").hostname or ""
+            if not (host == "googlevideo.com"
+                    or host.endswith(".googlevideo.com")
+                    or host == "ytsavio-api.pocketclipper.workers.dev"):
+                return self._error(start_response, "invalid_url", origin)
+        if not self.slots.acquire(blocking=False):
+            return self._error(start_response, "rate_limited", origin)
+        hdr = "User-Agent: Mozilla/5.0\r\nOrigin: https://ytsavio.blogspot.com\r\n"
+        if kind == "mp3":
+            cmd = ["ffmpeg", "-v", "error", "-headers", hdr, "-i", urls[1],
+                   "-vn", "-codec:a", "libmp3lame", "-q:a", "2",
+                   "-f", "mp3", "pipe:1"]
+        else:
+            cmd = ["ffmpeg", "-v", "error", "-headers", hdr, "-i", urls[0],
+                   "-headers", hdr, "-i", urls[1],
+                   "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                   "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                   "-f", "mp4", "pipe:1"]
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL)
+        except Exception as e:
+            self.slots.release()
+            return self._json(start_response, 502, {
+                "ok": False, "error": {"code": "upstream_failed",
+                                       "message": str(e)[:200]}}, origin)
+        filename = core.sanitize_filename(query.get("name") or "ytsavio")
+        filename = filename.encode("ascii", "ignore").decode().strip() or "ytsavio-download"
+        ext = "mp3" if kind == "mp3" else "mp4"
+        headers = [
+            ("Content-Type", CONTENT_TYPES[ext]),
+            ("Content-Disposition",
+             "attachment; filename=\"%s.%s\"" % (filename, ext)),
+            ("Cache-Control", "no-store"),
+            ("X-Accel-Buffering", "no"),
+        ] + self._cors_headers(origin)
+        start_response("200 OK", headers)
+        slots = self.slots
+
+        def gen():
+            try:
+                while True:
+                    chunk = proc.stdout.read(1024 * 64)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                slots.release()
+        return gen()
 
     def _download(self, start_response, query, origin, ip, method):
         validated = core.validate_youtube_url(query.get("url"))
