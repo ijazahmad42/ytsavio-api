@@ -1,0 +1,3 @@
+# Only third-party dependency. [default] pulls yt-dlp-ejs, which yt-dlp
+# uses (with a JS runtime such as Deno) for YouTube JS challenges.
+yt-dlp[default]>=2025.10.14
